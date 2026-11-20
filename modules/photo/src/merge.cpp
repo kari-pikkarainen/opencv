@@ -100,7 +100,9 @@ public:
 
         if(response.empty()) {
             response = linearResponse(channels, lutLength);
-            response.at<Vec3f>(0) = response.at<Vec3f>(1);
+            // Copy the whole row: a fixed Vec3f wrote three values over the first
+            // rows of a one-channel curve and misread two- and four-channel ones.
+            response.row(1).copyTo(response.row(0));
         }
 
         Mat log_response;
