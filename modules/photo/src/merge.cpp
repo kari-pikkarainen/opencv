@@ -100,8 +100,6 @@ public:
 
         if(response.empty()) {
             response = linearResponse(channels, lutLength);
-            // Copy the whole row: a fixed Vec3f wrote three values over the first
-            // rows of a one-channel curve and misread two- and four-channel ones.
             response.row(1).copyTo(response.row(0));
         }
 
