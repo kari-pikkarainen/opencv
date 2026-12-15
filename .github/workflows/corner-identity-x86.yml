@@ -10,7 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        attempt: [1, 2, 3]
+        attempt: [1, 2]
+        ipp: [OFF, ON]
         runner: [ubuntu-24.04, ubuntu-22.04]
     runs-on: ${{ matrix.runner }}
     steps:
@@ -20,11 +21,13 @@ jobs:
           lscpu | grep -E "Model name|Flags" | sed -E 's/(Flags:).*/\1 .../'
           grep -o -m1 -E 'avx512f' /proc/cpuinfo && echo "AVX-512: yes" || echo "AVX-512: no"
       - name: Identity check
+        env:
+          IPP: ${{ matrix.ipp }}
         run: docs/scripts/opencv-corner/run-linux.sh 2>&1 | tee corner.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: corner-${{ matrix.runner }}-${{ matrix.attempt }}
+          name: corner-${{ matrix.runner }}-${{ matrix.attempt }}-ipp${{ matrix.ipp }}
           path: |
             corner.log
             opencv-corner-out/

@@ -1,8 +1,8 @@
 diff --git a/modules/features/perf/perf_goodFeaturesToTrack.cpp b/modules/features/perf/perf_goodFeaturesToTrack.cpp
-index 9aa7b6e269..04046def66 100644
+index 9aa7b6e269..8638157e31 100644
 --- a/modules/features/perf/perf_goodFeaturesToTrack.cpp
 +++ b/modules/features/perf/perf_goodFeaturesToTrack.cpp
-@@ -74,4 +74,15 @@ PERF_TEST_P(Image_MaxCorners_QualityLevel_MinDistance_BlockSize_gradientSize_Use
+@@ -74,4 +74,16 @@ PERF_TEST_P(Image_MaxCorners_QualityLevel_MinDistance_BlockSize_gradientSize_Use
      SANITY_CHECK(cornersQuality, 1e-6);
  }
  
@@ -14,33 +14,35 @@ index 9aa7b6e269..04046def66 100644
 +
 +    TEST_CYCLE() goodFeaturesToTrack(src, corners, 500, 0.01, 10);
 +
++    ASSERT_EQ(500u, corners.total());
 +    SANITY_CHECK_NOTHING();
 +}
 +
  } // namespace
 diff --git a/modules/features/test/test_goodfeaturetotrack.cpp b/modules/features/test/test_goodfeaturetotrack.cpp
-index 9110e7c2a2..e0bb648931 100644
+index 9110e7c2a2..d07b560994 100644
 --- a/modules/features/test/test_goodfeaturetotrack.cpp
 +++ b/modules/features/test/test_goodfeaturetotrack.cpp
-@@ -522,6 +522,26 @@ int CV_GoodFeatureToTTest::validate_test_results( int test_case_idx )
+@@ -522,6 +522,27 @@ int CV_GoodFeatureToTTest::validate_test_results( int test_case_idx )
  
  TEST(Imgproc_GoodFeatureToT, accuracy) { CV_GoodFeatureToTTest test; test.safe_run(); }
  
 +TEST(Imgproc_GoodFeatureToT, parallel_harris_tie)
 +{
-+    cv::Mat image = cv::Mat::zeros(282, 515, CV_8U);
-+    cv::rectangle(image, cv::Rect(506, 134, 7, 7), cv::Scalar(7), cv::FILLED);
++    cv::Mat image = cv::Mat::zeros(240, 320, CV_8U);
++    // The right corners tie with the left ones and need pixels from the next strip.
++    cv::rectangle(image, cv::Rect(70, 111, 10, 10), cv::Scalar(255), cv::FILLED);
 +
-+    struct ThreadsGuard
++    struct ScopedThreadsGuard
 +    {
 +        int previous = cv::getNumThreads();
-+        ~ThreadsGuard() { cv::setNumThreads(previous); }
++        ~ScopedThreadsGuard() { cv::setNumThreads(previous); }
 +    } guard;
 +    std::vector<cv::Point2f> expected, actual;
 +    cv::setNumThreads(0);
-+    cv::goodFeaturesToTrack(image, expected, 1, 0.01, 10, cv::noArray(), 3, true);
++    cv::goodFeaturesToTrack(image, expected, 1, 0.01, 10, cv::noArray(), 5, true);
 +    cv::setNumThreads(-1);
-+    cv::goodFeaturesToTrack(image, actual, 1, 0.01, 10, cv::noArray(), 3, true);
++    cv::goodFeaturesToTrack(image, actual, 1, 0.01, 10, cv::noArray(), 5, true);
 +
 +    ASSERT_EQ(1u, expected.size());
 +    EXPECT_EQ(expected, actual);
@@ -50,10 +52,10 @@ index 9110e7c2a2..e0bb648931 100644
  {
      Mat gray = imread(cvtest::findDataFile("shared/baboon.png"), IMREAD_GRAYSCALE);
 diff --git a/modules/imgproc/perf/perf_corners.cpp b/modules/imgproc/perf/perf_corners.cpp
-index cfaf0fc1b4..91f018d056 100644
+index cfaf0fc1b4..4871b391e8 100644
 --- a/modules/imgproc/perf/perf_corners.cpp
 +++ b/modules/imgproc/perf/perf_corners.cpp
-@@ -90,4 +90,14 @@ PERF_TEST_P(Img_BlockSize_ApertureSize_BorderType, cornerMinEigenVal,
+@@ -90,4 +90,15 @@ PERF_TEST_P(Img_BlockSize_ApertureSize_BorderType, cornerMinEigenVal,
      SANITY_CHECK(dst, 2e-5, ERROR_RELATIVE);
  }
  
@@ -64,12 +66,13 @@ index cfaf0fc1b4..91f018d056 100644
 +
 +    TEST_CYCLE() cornerMinEigenVal(src, dst, 3);
 +
++    ASSERT_GT(cv::norm(dst, cv::NORM_INF), 0.0);
 +    SANITY_CHECK_NOTHING();
 +}
 +
  } // namespace
 diff --git a/modules/imgproc/src/corner.cpp b/modules/imgproc/src/corner.cpp
-index 371a334a43..5a936cc926 100644
+index 371a334a43..5524e022a9 100644
 --- a/modules/imgproc/src/corner.cpp
 +++ b/modules/imgproc/src/corner.cpp
 @@ -235,37 +235,14 @@ enum { MINEIGENVAL=0, HARRIS=1, EIGENVALSVECS=2 };
@@ -121,7 +124,7 @@ index 371a334a43..5a936cc926 100644
      boxFilter(cov, cov, cov.depth(), Size(block_size, block_size),
          Point(-1,-1), false, borderType );
  
-@@ -321,6 +299,69 @@ cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
+@@ -321,6 +299,65 @@ cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
          calcEigenValsVecs( cov, eigenv );
  }
  
@@ -153,38 +156,34 @@ index 371a334a43..5a936cc926 100644
 +    }
 +
 +    const int stripWidth = 80;
++    const size_t minPixels = 1 << 16;
 +#if CV_TRY_AVX || CV_SIMD512
 +    const int alignment = 16;
 +#else
 +    const int alignment = 8;
 +#endif
-+    const std::less<const uchar*> before;
-+    if (CV_SIMD_SCALABLE || src.total() < (1 << 16) || src.cols <= stripWidth || src.cols % alignment != 0 ||
-+        (block_size != 3 && block_size != 5) || getNumThreads() <= 1 ||
-+        (before(src.datastart, eigenv.dataend) && before(eigenv.datastart, src.dataend)))
++    // Full-height strips preserve vertical running sums. Only 3 and 5 use independent
++    // horizontal sums, and aligned output widths avoid new scalar tails.
++    if (CV_SIMD_SCALABLE || src.total() < minPixels || src.cols <= stripWidth ||
++        src.cols % alignment != 0 || (block_size != 3 && block_size != 5) || getNumThreads() <= 1)
 +    {
 +        cornerEigenValsVecsStrip(Dx, Dy, eigenv, Range::all(), block_size, op_type, k, borderType);
 +        return;
 +    }
 +
 +    Mat dst = eigenv.reshape(op_type == EIGENVALSVECS ? 6 : 1);
-+
-+    // For 3x3 and 5x5 the horizontal sums are independent. Full-height strips
-+    // preserve the vertical running sums and aligned widths avoid new scalar tails.
++    const int radius = block_size / 2;
 +    const int nstrips = 1 + (src.cols - 1) / stripWidth;
 +    parallel_for_(Range(0, nstrips), [&](const Range& range)
 +    {
-+        for (int i = range.start; i < range.end; ++i)
-+        {
-+            const int x = i * stripWidth;
-+            const int width = std::min(stripWidth, src.cols - x);
-+            const int left = std::max(0, x - alignment);
-+            const int right = x + width + std::min(alignment, src.cols - x - width);
-+            Mat out = dst.colRange(x, x + width);
-+            cornerEigenValsVecsStrip(Dx.colRange(left, right), Dy.colRange(left, right), out,
-+                                     Range(x - left, x - left + width), block_size, op_type, k,
-+                                     borderType & ~BORDER_ISOLATED);
-+        }
++        const int x0 = range.start * stripWidth;
++        const int x1 = range.end == nstrips ? src.cols : range.end * stripWidth;
++        const int left = std::max(0, x0 - radius);
++        const int right = x1 + std::min(radius, src.cols - x1);
++        Mat out = dst.colRange(x0, x1);
++        cornerEigenValsVecsStrip(Dx.colRange(left, right), Dy.colRange(left, right), out,
++                                 Range(x0 - left, x1 - left), block_size, op_type, k,
++                                 borderType & ~BORDER_ISOLATED);
 +    });
 +}
 +
@@ -192,17 +191,17 @@ index 371a334a43..5a936cc926 100644
  
  static bool extractCovData(InputArray _src, UMat & Dx, UMat & Dy, int depth,
 diff --git a/modules/imgproc/test/test_cornersubpix.cpp b/modules/imgproc/test/test_cornersubpix.cpp
-index 95f8aeab27..89b59109e3 100644
+index 95f8aeab27..fc8c7c3581 100644
 --- a/modules/imgproc/test/test_cornersubpix.cpp
 +++ b/modules/imgproc/test/test_cornersubpix.cpp
-@@ -104,6 +104,37 @@ private:
+@@ -104,6 +104,84 @@ private:
      int old_threads;
  };
  
 +TEST(Imgproc_CornerEigenValsVecs, parallel_matches_serial)
 +{
 +    ScopedThreadsGuard threads;
-+    cv::Mat image32f(1090, 1944, CV_32F), image8u;
++    cv::Mat image32f(490, 664, CV_32F), image8u;
 +    cv::RNG rng(42);
 +    rng.fill(image32f, cv::RNG::UNIFORM, 0.f, 1.f);
 +    image32f.convertTo(image8u, CV_8U, 255);
@@ -212,21 +211,68 @@ index 95f8aeab27..89b59109e3 100644
 +    for (int ksize : {3, -1})
 +    for (int border : {0, (int)cv::BORDER_ISOLATED})
 +    {
-+        const cv::Mat src = image(cv::Rect(5, 3, border ? 1936 : 1920, 1080));
++        const cv::Mat src = image(cv::Rect(5, 3, border ? 656 : 640, 480));
++        const cv::Mat reference = border ? src.clone() : src;
 +        const int borderType = cv::BORDER_DEFAULT | border;
 +        SCOPED_TRACE(cv::format("depth=%d block=%d ksize=%d border=%d", image.depth(), blockSize, ksize, borderType));
 +        auto check = [&](auto compute)
 +        {
 +            cv::Mat expected, actual;
 +            threads.set(0);
-+            compute(expected);
++            compute(reference, expected);
 +            threads.set(-1);
-+            compute(actual);
++            compute(src, actual);
 +            EXPECT_EQ(0, cvtest::norm(expected, actual, cv::NORM_INF));
 +        };
-+        check([&](cv::Mat& dst) { cv::cornerMinEigenVal(src, dst, blockSize, ksize, borderType); });
-+        check([&](cv::Mat& dst) { cv::cornerHarris(src, dst, blockSize, ksize, 0.04, borderType); });
-+        check([&](cv::Mat& dst) { cv::cornerEigenValsAndVecs(src, dst, blockSize, ksize, borderType); });
++        check([&](const cv::Mat& input, cv::Mat& dst) {
++            cv::cornerMinEigenVal(input, dst, blockSize, ksize, borderType);
++        });
++        check([&](const cv::Mat& input, cv::Mat& dst) {
++            cv::cornerHarris(input, dst, blockSize, ksize, 0.04, borderType);
++        });
++        check([&](const cv::Mat& input, cv::Mat& dst) {
++            cv::cornerEigenValsAndVecs(input, dst, blockSize, ksize, borderType);
++        });
++    }
++}
++
++TEST(Imgproc_CornerEigenValsVecs, overlapping_input_and_output)
++{
++    ScopedThreadsGuard threads;
++    for (int offset : {0, 8})
++    {
++        cv::Mat image(240, 320 + offset, CV_32F);
++        cv::randu(image, 0.f, 1.f);
++        cv::Mat src = image.colRange(0, 320);
++        cv::Mat dst = image.colRange(offset, offset + 320);
++        cv::Mat expected;
++        threads.set(0);
++        cv::cornerHarris(src, expected, 3, 3, 0.04);
++        threads.set(-1);
++        cv::cornerHarris(src, dst, 3, 3, 0.04);
++        EXPECT_EQ(0, cvtest::norm(expected, dst, cv::NORM_INF));
++    }
++}
++
++TEST(Imgproc_CornerEigenValsVecs, preallocated_output)
++{
++    ScopedThreadsGuard threads;
++    cv::Mat src(240, 336, CV_8U), expected;
++    cv::randu(src, 0, 256);
++    threads.set(0);
++    cv::cornerEigenValsAndVecs(src, expected, 5, 3);
++    threads.set(-1);
++
++    cv::Mat flat(src.rows, src.cols * 6, CV_32F);
++    cv::Mat storage(src.rows + 2, src.cols + 2, CV_32FC(6));
++    cv::Mat roi = storage(cv::Rect(1, 1, src.cols, src.rows));
++    for (cv::Mat dst : {flat, roi})
++    {
++        dst.reshape(1).setTo(0);
++        const uchar* data = dst.data;
++        cv::cornerEigenValsAndVecs(src, dst, 5, 3);
++        ASSERT_EQ(data, dst.data);
++        EXPECT_EQ(0, cvtest::norm(expected, dst.reshape(6), cv::NORM_INF));
 +    }
 +}
 +
