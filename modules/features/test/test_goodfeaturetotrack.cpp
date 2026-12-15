@@ -522,6 +522,27 @@ int CV_GoodFeatureToTTest::validate_test_results( int test_case_idx )
 
 TEST(Imgproc_GoodFeatureToT, accuracy) { CV_GoodFeatureToTTest test; test.safe_run(); }
 
+TEST(Imgproc_GoodFeatureToT, parallel_harris_tie)
+{
+    cv::Mat image = cv::Mat::zeros(240, 320, CV_8U);
+    // The right corners tie with the left ones and need pixels from the next strip.
+    cv::rectangle(image, cv::Rect(70, 111, 10, 10), cv::Scalar(255), cv::FILLED);
+
+    struct ScopedThreadsGuard
+    {
+        int previous = cv::getNumThreads();
+        ~ScopedThreadsGuard() { cv::setNumThreads(previous); }
+    } guard;
+    std::vector<cv::Point2f> expected, actual;
+    cv::setNumThreads(0);
+    cv::goodFeaturesToTrack(image, expected, 1, 0.01, 10, cv::noArray(), 5, true);
+    cv::setNumThreads(-1);
+    cv::goodFeaturesToTrack(image, actual, 1, 0.01, 10, cv::noArray(), 5, true);
+
+    ASSERT_EQ(1u, expected.size());
+    EXPECT_EQ(expected, actual);
+}
+
 TEST(Imgproc_GoodFeatureToT, mask)
 {
     Mat gray = imread(cvtest::findDataFile("shared/baboon.png"), IMREAD_GRAYSCALE);

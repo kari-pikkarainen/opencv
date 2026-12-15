@@ -235,37 +235,14 @@ enum { MINEIGENVAL=0, HARRIS=1, EIGENVALSVECS=2 };
 
 
 static void
-cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
-                     int aperture_size, int op_type, double k=0.,
-                     int borderType=BORDER_DEFAULT )
+cornerEigenValsVecsStrip( const Mat& Dx, const Mat& Dy, Mat& eigenv, Range columns,
+                          int block_size, int op_type, double k, int borderType )
 {
 #if CV_TRY_AVX
     bool haveAvx = CV_CPU_HAS_SUPPORT_AVX;
 #endif
 
-    int depth = src.depth();
-    double scale = (double)(1 << ((aperture_size > 0 ? aperture_size : 3) - 1)) * block_size;
-    if( aperture_size < 0 )
-        scale *= 2.0;
-    if( depth == CV_8U )
-        scale *= 255.0;
-    scale = 1.0/scale;
-
-    CV_Assert( src.type() == CV_8UC1 || src.type() == CV_32FC1 );
-
-    Mat Dx, Dy;
-    if( aperture_size > 0 )
-    {
-        Sobel( src, Dx, CV_32F, 1, 0, aperture_size, scale, 0, borderType );
-        Sobel( src, Dy, CV_32F, 0, 1, aperture_size, scale, 0, borderType );
-    }
-    else
-    {
-        Scharr( src, Dx, CV_32F, 1, 0, scale, 0, borderType );
-        Scharr( src, Dy, CV_32F, 0, 1, scale, 0, borderType );
-    }
-
-    Size size = src.size();
+    Size size = Dx.size();
     Mat cov( size, CV_32FC3 );
     int i, j;
 
@@ -310,6 +287,7 @@ cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
         }
     }
 
+    cov = cov.colRange(columns);
     boxFilter(cov, cov, cov.depth(), Size(block_size, block_size),
         Point(-1,-1), false, borderType );
 
@@ -319,6 +297,65 @@ cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
         calcHarris( cov, eigenv, k );
     else if( op_type == EIGENVALSVECS )
         calcEigenValsVecs( cov, eigenv );
+}
+
+static void
+cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
+                     int aperture_size, int op_type, double k=0.,
+                     int borderType=BORDER_DEFAULT )
+{
+    int depth = src.depth();
+    double scale = (double)(1 << ((aperture_size > 0 ? aperture_size : 3) - 1)) * block_size;
+    if( aperture_size < 0 )
+        scale *= 2.0;
+    if( depth == CV_8U )
+        scale *= 255.0;
+    scale = 1.0/scale;
+
+    CV_Assert( src.type() == CV_8UC1 || src.type() == CV_32FC1 );
+
+    Mat Dx, Dy;
+    if( aperture_size > 0 )
+    {
+        Sobel( src, Dx, CV_32F, 1, 0, aperture_size, scale, 0, borderType );
+        Sobel( src, Dy, CV_32F, 0, 1, aperture_size, scale, 0, borderType );
+    }
+    else
+    {
+        Scharr( src, Dx, CV_32F, 1, 0, scale, 0, borderType );
+        Scharr( src, Dy, CV_32F, 0, 1, scale, 0, borderType );
+    }
+
+    const int stripWidth = 80;
+    const size_t minPixels = 1 << 16;
+#if CV_TRY_AVX || CV_SIMD512
+    const int alignment = 16;
+#else
+    const int alignment = 8;
+#endif
+    // Full-height strips preserve vertical running sums. Only 3 and 5 use independent
+    // horizontal sums, and aligned output widths avoid new scalar tails.
+    if (CV_SIMD_SCALABLE || src.total() < minPixels || src.cols <= stripWidth ||
+        src.cols % alignment != 0 || (block_size != 3 && block_size != 5) || getNumThreads() <= 1)
+    {
+        cornerEigenValsVecsStrip(Dx, Dy, eigenv, Range::all(), block_size, op_type, k, borderType);
+        return;
+    }
+
+    Mat dst = eigenv.reshape(op_type == EIGENVALSVECS ? 6 : 1);
+    const int radius = block_size / 2;
+    const int nstrips = 1 + (src.cols - 1) / stripWidth;
+    parallel_for_(Range(0, nstrips), [&](const Range& range)
+    {
+        const int x0 = range.start * stripWidth;
+        const int x1 = range.end == nstrips ? src.cols : range.end * stripWidth;
+        const int left = std::max(0, x0 - radius);
+        const int right = x1 + std::min(radius, src.cols - x1);
+        Mat out = dst.colRange(x0, x1);
+        cornerEigenValsVecsStrip(Dx.colRange(left, right), Dy.colRange(left, right), out,
+                                 Range(x0 - left, x1 - left), block_size, op_type, k,
+                                 borderType & ~BORDER_ISOLATED);
+    });
 }
 
 #ifdef HAVE_OPENCL

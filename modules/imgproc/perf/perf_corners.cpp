@@ -90,4 +90,15 @@ PERF_TEST_P(Img_BlockSize_ApertureSize_BorderType, cornerMinEigenVal,
     SANITY_CHECK(dst, 2e-5, ERROR_RELATIVE);
 }
 
+PERF_TEST(Corners, cornerMinEigenVal_1080p)
+{
+    Mat src(1080, 1920, CV_8U), dst;
+    declare.in(src, WARMUP_RNG);
+
+    TEST_CYCLE() cornerMinEigenVal(src, dst, 3);
+
+    ASSERT_GT(cv::norm(dst, cv::NORM_INF), 0.0);
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace

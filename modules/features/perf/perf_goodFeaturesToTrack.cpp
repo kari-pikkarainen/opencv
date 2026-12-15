@@ -74,4 +74,16 @@ PERF_TEST_P(Image_MaxCorners_QualityLevel_MinDistance_BlockSize_gradientSize_Use
     SANITY_CHECK(cornersQuality, 1e-6);
 }
 
+PERF_TEST(Corners, goodFeaturesToTrack_1080p)
+{
+    Mat src(1080, 1920, CV_8U);
+    declare.in(src, WARMUP_RNG);
+    Mat corners;
+
+    TEST_CYCLE() goodFeaturesToTrack(src, corners, 500, 0.01, 10);
+
+    ASSERT_EQ(500u, corners.total());
+    SANITY_CHECK_NOTHING();
+}
+
 } // namespace

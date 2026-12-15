@@ -104,6 +104,84 @@ private:
     int old_threads;
 };
 
+TEST(Imgproc_CornerEigenValsVecs, parallel_matches_serial)
+{
+    ScopedThreadsGuard threads;
+    cv::Mat image32f(490, 664, CV_32F), image8u;
+    cv::RNG rng(42);
+    rng.fill(image32f, cv::RNG::UNIFORM, 0.f, 1.f);
+    image32f.convertTo(image8u, CV_8U, 255);
+
+    for (const cv::Mat& image : {image8u, image32f})
+    for (int blockSize : {3, 5})
+    for (int ksize : {3, -1})
+    for (int border : {0, (int)cv::BORDER_ISOLATED})
+    {
+        const cv::Mat src = image(cv::Rect(5, 3, border ? 656 : 640, 480));
+        const cv::Mat reference = border ? src.clone() : src;
+        const int borderType = cv::BORDER_DEFAULT | border;
+        SCOPED_TRACE(cv::format("depth=%d block=%d ksize=%d border=%d", image.depth(), blockSize, ksize, borderType));
+        auto check = [&](auto compute)
+        {
+            cv::Mat expected, actual;
+            threads.set(0);
+            compute(reference, expected);
+            threads.set(-1);
+            compute(src, actual);
+            EXPECT_EQ(0, cvtest::norm(expected, actual, cv::NORM_INF));
+        };
+        check([&](const cv::Mat& input, cv::Mat& dst) {
+            cv::cornerMinEigenVal(input, dst, blockSize, ksize, borderType);
+        });
+        check([&](const cv::Mat& input, cv::Mat& dst) {
+            cv::cornerHarris(input, dst, blockSize, ksize, 0.04, borderType);
+        });
+        check([&](const cv::Mat& input, cv::Mat& dst) {
+            cv::cornerEigenValsAndVecs(input, dst, blockSize, ksize, borderType);
+        });
+    }
+}
+
+TEST(Imgproc_CornerEigenValsVecs, overlapping_input_and_output)
+{
+    ScopedThreadsGuard threads;
+    for (int offset : {0, 8})
+    {
+        cv::Mat image(240, 320 + offset, CV_32F);
+        cv::randu(image, 0.f, 1.f);
+        cv::Mat src = image.colRange(0, 320);
+        cv::Mat dst = image.colRange(offset, offset + 320);
+        cv::Mat expected;
+        threads.set(0);
+        cv::cornerHarris(src, expected, 3, 3, 0.04);
+        threads.set(-1);
+        cv::cornerHarris(src, dst, 3, 3, 0.04);
+        EXPECT_EQ(0, cvtest::norm(expected, dst, cv::NORM_INF));
+    }
+}
+
+TEST(Imgproc_CornerEigenValsVecs, preallocated_output)
+{
+    ScopedThreadsGuard threads;
+    cv::Mat src(240, 336, CV_8U), expected;
+    cv::randu(src, 0, 256);
+    threads.set(0);
+    cv::cornerEigenValsAndVecs(src, expected, 5, 3);
+    threads.set(-1);
+
+    cv::Mat flat(src.rows, src.cols * 6, CV_32F);
+    cv::Mat storage(src.rows + 2, src.cols + 2, CV_32FC(6));
+    cv::Mat roi = storage(cv::Rect(1, 1, src.cols, src.rows));
+    for (cv::Mat dst : {flat, roi})
+    {
+        dst.reshape(1).setTo(0);
+        const uchar* data = dst.data;
+        cv::cornerEigenValsAndVecs(src, dst, 5, 3);
+        ASSERT_EQ(data, dst.data);
+        EXPECT_EQ(0, cvtest::norm(expected, dst.reshape(6), cv::NORM_INF));
+    }
+}
+
 typedef testing::TestWithParam<int> Imgproc_CornerSubPix_Parallel;
 
 TEST_P(Imgproc_CornerSubPix_Parallel, many_corners_roi_single_vs_multi_thread)
