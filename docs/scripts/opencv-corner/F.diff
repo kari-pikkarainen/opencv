@@ -1,0 +1,235 @@
+diff --git a/modules/features/perf/perf_goodFeaturesToTrack.cpp b/modules/features/perf/perf_goodFeaturesToTrack.cpp
+index 9aa7b6e269..04046def66 100644
+--- a/modules/features/perf/perf_goodFeaturesToTrack.cpp
++++ b/modules/features/perf/perf_goodFeaturesToTrack.cpp
+@@ -74,4 +74,15 @@ PERF_TEST_P(Image_MaxCorners_QualityLevel_MinDistance_BlockSize_gradientSize_Use
+     SANITY_CHECK(cornersQuality, 1e-6);
+ }
+ 
++PERF_TEST(Corners, goodFeaturesToTrack_1080p)
++{
++    Mat src(1080, 1920, CV_8U);
++    declare.in(src, WARMUP_RNG);
++    Mat corners;
++
++    TEST_CYCLE() goodFeaturesToTrack(src, corners, 500, 0.01, 10);
++
++    SANITY_CHECK_NOTHING();
++}
++
+ } // namespace
+diff --git a/modules/features/test/test_goodfeaturetotrack.cpp b/modules/features/test/test_goodfeaturetotrack.cpp
+index 9110e7c2a2..e0bb648931 100644
+--- a/modules/features/test/test_goodfeaturetotrack.cpp
++++ b/modules/features/test/test_goodfeaturetotrack.cpp
+@@ -522,6 +522,26 @@ int CV_GoodFeatureToTTest::validate_test_results( int test_case_idx )
+ 
+ TEST(Imgproc_GoodFeatureToT, accuracy) { CV_GoodFeatureToTTest test; test.safe_run(); }
+ 
++TEST(Imgproc_GoodFeatureToT, parallel_harris_tie)
++{
++    cv::Mat image = cv::Mat::zeros(282, 515, CV_8U);
++    cv::rectangle(image, cv::Rect(506, 134, 7, 7), cv::Scalar(7), cv::FILLED);
++
++    struct ThreadsGuard
++    {
++        int previous = cv::getNumThreads();
++        ~ThreadsGuard() { cv::setNumThreads(previous); }
++    } guard;
++    std::vector<cv::Point2f> expected, actual;
++    cv::setNumThreads(0);
++    cv::goodFeaturesToTrack(image, expected, 1, 0.01, 10, cv::noArray(), 3, true);
++    cv::setNumThreads(-1);
++    cv::goodFeaturesToTrack(image, actual, 1, 0.01, 10, cv::noArray(), 3, true);
++
++    ASSERT_EQ(1u, expected.size());
++    EXPECT_EQ(expected, actual);
++}
++
+ TEST(Imgproc_GoodFeatureToT, mask)
+ {
+     Mat gray = imread(cvtest::findDataFile("shared/baboon.png"), IMREAD_GRAYSCALE);
+diff --git a/modules/imgproc/perf/perf_corners.cpp b/modules/imgproc/perf/perf_corners.cpp
+index cfaf0fc1b4..91f018d056 100644
+--- a/modules/imgproc/perf/perf_corners.cpp
++++ b/modules/imgproc/perf/perf_corners.cpp
+@@ -90,4 +90,14 @@ PERF_TEST_P(Img_BlockSize_ApertureSize_BorderType, cornerMinEigenVal,
+     SANITY_CHECK(dst, 2e-5, ERROR_RELATIVE);
+ }
+ 
++PERF_TEST(Corners, cornerMinEigenVal_1080p)
++{
++    Mat src(1080, 1920, CV_8U), dst;
++    declare.in(src, WARMUP_RNG);
++
++    TEST_CYCLE() cornerMinEigenVal(src, dst, 3);
++
++    SANITY_CHECK_NOTHING();
++}
++
+ } // namespace
+diff --git a/modules/imgproc/src/corner.cpp b/modules/imgproc/src/corner.cpp
+index 371a334a43..5a936cc926 100644
+--- a/modules/imgproc/src/corner.cpp
++++ b/modules/imgproc/src/corner.cpp
+@@ -235,37 +235,14 @@ enum { MINEIGENVAL=0, HARRIS=1, EIGENVALSVECS=2 };
+ 
+ 
+ static void
+-cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
+-                     int aperture_size, int op_type, double k=0.,
+-                     int borderType=BORDER_DEFAULT )
++cornerEigenValsVecsStrip( const Mat& Dx, const Mat& Dy, Mat& eigenv, Range columns,
++                          int block_size, int op_type, double k, int borderType )
+ {
+ #if CV_TRY_AVX
+     bool haveAvx = CV_CPU_HAS_SUPPORT_AVX;
+ #endif
+ 
+-    int depth = src.depth();
+-    double scale = (double)(1 << ((aperture_size > 0 ? aperture_size : 3) - 1)) * block_size;
+-    if( aperture_size < 0 )
+-        scale *= 2.0;
+-    if( depth == CV_8U )
+-        scale *= 255.0;
+-    scale = 1.0/scale;
+-
+-    CV_Assert( src.type() == CV_8UC1 || src.type() == CV_32FC1 );
+-
+-    Mat Dx, Dy;
+-    if( aperture_size > 0 )
+-    {
+-        Sobel( src, Dx, CV_32F, 1, 0, aperture_size, scale, 0, borderType );
+-        Sobel( src, Dy, CV_32F, 0, 1, aperture_size, scale, 0, borderType );
+-    }
+-    else
+-    {
+-        Scharr( src, Dx, CV_32F, 1, 0, scale, 0, borderType );
+-        Scharr( src, Dy, CV_32F, 0, 1, scale, 0, borderType );
+-    }
+-
+-    Size size = src.size();
++    Size size = Dx.size();
+     Mat cov( size, CV_32FC3 );
+     int i, j;
+ 
+@@ -310,6 +287,7 @@ cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
+         }
+     }
+ 
++    cov = cov.colRange(columns);
+     boxFilter(cov, cov, cov.depth(), Size(block_size, block_size),
+         Point(-1,-1), false, borderType );
+ 
+@@ -321,6 +299,69 @@ cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
+         calcEigenValsVecs( cov, eigenv );
+ }
+ 
++static void
++cornerEigenValsVecs( const Mat& src, Mat& eigenv, int block_size,
++                     int aperture_size, int op_type, double k=0.,
++                     int borderType=BORDER_DEFAULT )
++{
++    int depth = src.depth();
++    double scale = (double)(1 << ((aperture_size > 0 ? aperture_size : 3) - 1)) * block_size;
++    if( aperture_size < 0 )
++        scale *= 2.0;
++    if( depth == CV_8U )
++        scale *= 255.0;
++    scale = 1.0/scale;
++
++    CV_Assert( src.type() == CV_8UC1 || src.type() == CV_32FC1 );
++
++    Mat Dx, Dy;
++    if( aperture_size > 0 )
++    {
++        Sobel( src, Dx, CV_32F, 1, 0, aperture_size, scale, 0, borderType );
++        Sobel( src, Dy, CV_32F, 0, 1, aperture_size, scale, 0, borderType );
++    }
++    else
++    {
++        Scharr( src, Dx, CV_32F, 1, 0, scale, 0, borderType );
++        Scharr( src, Dy, CV_32F, 0, 1, scale, 0, borderType );
++    }
++
++    const int stripWidth = 80;
++#if CV_TRY_AVX || CV_SIMD512
++    const int alignment = 16;
++#else
++    const int alignment = 8;
++#endif
++    const std::less<const uchar*> before;
++    if (CV_SIMD_SCALABLE || src.total() < (1 << 16) || src.cols <= stripWidth || src.cols % alignment != 0 ||
++        (block_size != 3 && block_size != 5) || getNumThreads() <= 1 ||
++        (before(src.datastart, eigenv.dataend) && before(eigenv.datastart, src.dataend)))
++    {
++        cornerEigenValsVecsStrip(Dx, Dy, eigenv, Range::all(), block_size, op_type, k, borderType);
++        return;
++    }
++
++    Mat dst = eigenv.reshape(op_type == EIGENVALSVECS ? 6 : 1);
++
++    // For 3x3 and 5x5 the horizontal sums are independent. Full-height strips
++    // preserve the vertical running sums and aligned widths avoid new scalar tails.
++    const int nstrips = 1 + (src.cols - 1) / stripWidth;
++    parallel_for_(Range(0, nstrips), [&](const Range& range)
++    {
++        for (int i = range.start; i < range.end; ++i)
++        {
++            const int x = i * stripWidth;
++            const int width = std::min(stripWidth, src.cols - x);
++            const int left = std::max(0, x - alignment);
++            const int right = x + width + std::min(alignment, src.cols - x - width);
++            Mat out = dst.colRange(x, x + width);
++            cornerEigenValsVecsStrip(Dx.colRange(left, right), Dy.colRange(left, right), out,
++                                     Range(x - left, x - left + width), block_size, op_type, k,
++                                     borderType & ~BORDER_ISOLATED);
++        }
++    });
++}
++
+ #ifdef HAVE_OPENCL
+ 
+ static bool extractCovData(InputArray _src, UMat & Dx, UMat & Dy, int depth,
+diff --git a/modules/imgproc/test/test_cornersubpix.cpp b/modules/imgproc/test/test_cornersubpix.cpp
+index 95f8aeab27..89b59109e3 100644
+--- a/modules/imgproc/test/test_cornersubpix.cpp
++++ b/modules/imgproc/test/test_cornersubpix.cpp
+@@ -104,6 +104,37 @@ private:
+     int old_threads;
+ };
+ 
++TEST(Imgproc_CornerEigenValsVecs, parallel_matches_serial)
++{
++    ScopedThreadsGuard threads;
++    cv::Mat image32f(1090, 1944, CV_32F), image8u;
++    cv::RNG rng(42);
++    rng.fill(image32f, cv::RNG::UNIFORM, 0.f, 1.f);
++    image32f.convertTo(image8u, CV_8U, 255);
++
++    for (const cv::Mat& image : {image8u, image32f})
++    for (int blockSize : {3, 5})
++    for (int ksize : {3, -1})
++    for (int border : {0, (int)cv::BORDER_ISOLATED})
++    {
++        const cv::Mat src = image(cv::Rect(5, 3, border ? 1936 : 1920, 1080));
++        const int borderType = cv::BORDER_DEFAULT | border;
++        SCOPED_TRACE(cv::format("depth=%d block=%d ksize=%d border=%d", image.depth(), blockSize, ksize, borderType));
++        auto check = [&](auto compute)
++        {
++            cv::Mat expected, actual;
++            threads.set(0);
++            compute(expected);
++            threads.set(-1);
++            compute(actual);
++            EXPECT_EQ(0, cvtest::norm(expected, actual, cv::NORM_INF));
++        };
++        check([&](cv::Mat& dst) { cv::cornerMinEigenVal(src, dst, blockSize, ksize, borderType); });
++        check([&](cv::Mat& dst) { cv::cornerHarris(src, dst, blockSize, ksize, 0.04, borderType); });
++        check([&](cv::Mat& dst) { cv::cornerEigenValsAndVecs(src, dst, blockSize, ksize, borderType); });
++    }
++}
++
+ typedef testing::TestWithParam<int> Imgproc_CornerSubPix_Parallel;
+ 
+ TEST_P(Imgproc_CornerSubPix_Parallel, many_corners_roi_single_vs_multi_thread)

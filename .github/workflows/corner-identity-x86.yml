@@ -1,0 +1,30 @@
+# run the corner identity check natively on GitHub-hosted x86-64 runners.
+# Hosted runners are a mix of CPUs; the job prints whether this one has AVX-512, and the
+# matrix runs several times to raise the chance of landing on one that does.
+name: corner-identity-x86
+on:
+  push:
+    branches: [ci/corner-avx512]
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2, 3]
+        runner: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: CPU
+        run: |
+          lscpu | grep -E "Model name|Flags" | sed -E 's/(Flags:).*/\1 .../'
+          grep -o -m1 -E 'avx512f' /proc/cpuinfo && echo "AVX-512: yes" || echo "AVX-512: no"
+      - name: Identity check
+        run: docs/scripts/opencv-corner/run-linux.sh 2>&1 | tee corner.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corner-${{ matrix.runner }}-${{ matrix.attempt }}
+          path: |
+            corner.log
+            opencv-corner-out/
